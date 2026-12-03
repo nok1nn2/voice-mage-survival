@@ -22,4 +22,3 @@ A browser-based 3D survival game where you move around the arena and cast spells
 
 ## Play Live
 Hosted on GitHub Pages at `https://nok1nn2.github.io/voice-mage-survival/`.
-```[cite: 1, 2, 3]
