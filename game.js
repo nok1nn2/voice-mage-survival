@@ -36,6 +36,8 @@ const UI_TEXT = {
         upgradeSubtitle: 'Choose an upgrade to strengthen your magic',
         pause: 'GAME PAUSED',
         resume: 'RESUME',
+        resetVoice: 'RESET VOICE',
+        voiceReset: 'Voice recognition reset.',
         restart: 'RESTART',
         spellNames: { fire: 'FIRE', frost: 'FROST', spark: 'SPARK' },
         categories: { fire: 'FIRE UPGRADE', frost: 'FROST UPGRADE', spark: 'SPARK UPGRADE', passive: 'PASSIVE UPGRADE', boon: 'REPEATABLE BOON' },
@@ -86,6 +88,8 @@ const UI_TEXT = {
         upgradeSubtitle: 'Выберите улучшение, чтобы усилить магию',
         pause: 'ПАУЗА',
         resume: 'ПРОДОЛЖИТЬ',
+        resetVoice: 'СБРОСИТЬ ГОЛОС',
+        voiceReset: 'Распознавание голоса сброшено.',
         restart: 'ЗАНОВО',
         spellNames: { fire: 'ОГОНЬ', frost: 'МОРОЗ', spark: 'ИСКРА' },
         categories: { fire: 'УЛУЧШЕНИЕ ОГНЯ', frost: 'УЛУЧШЕНИЕ МОРОЗА', spark: 'УЛУЧШЕНИЕ ИСКРЫ', passive: 'ПАССИВНОЕ УЛУЧШЕНИЕ', boon: 'ПОВТОРНЫЙ БОНУС' },
@@ -121,6 +125,9 @@ const UI_TEXT = {
 
 let speechRecognition = null;
 let voiceRecognitionActive = false;
+let recognitionStarting = false;
+let voiceRestartTimer = null;
+let micBlocked = false;
 
 const SPELL_UPGRADE_DETAILS = {
     fire: {
@@ -1023,7 +1030,7 @@ function applyLanguage() {
     const instructionText = (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key]);
 
     document.documentElement.lang = state.lang;
-    if (speechRecognition) speechRecognition.lang = state.lang === 'ru' ? 'ru-RU' : 'en-US';
+    setRecognitionLanguage();
     setText('menu-title', text.menuTitle);
     setText('btn-start', text.start);
     setText('btn-lang', text.languageButton);
@@ -1046,6 +1053,7 @@ function applyLanguage() {
     setText('upgrade-subtitle', text.upgradeSubtitle);
     setText('pause-title', text.pause);
     setText('btn-resume', text.resume);
+    setText('btn-reset-voice', text.resetVoice);
     setText('btn-restart', text.restart);
 
     if (!state.godMode) {
@@ -1226,6 +1234,7 @@ function showUpgradeMenu() {
 
 function gameOver() {
     state.running = false;
+    stopVoiceRecognition();
     updateCursorMode();
     cleanupCombatEntities();
     alert(UI_TEXT[state.lang].gameOver(state.kills, state.level));
@@ -1233,6 +1242,110 @@ function gameOver() {
 }
 
 // --- Voice Recognition ---
+function clearVoiceRestartTimer() {
+    if (voiceRestartTimer !== null) {
+        clearTimeout(voiceRestartTimer);
+        voiceRestartTimer = null;
+    }
+}
+
+function safeStartRecognition() {
+    if (!speechRecognition || !state.running || state.paused || micBlocked ||
+        recognitionStarting || voiceRecognitionActive || voiceRestartTimer !== null) {
+        return;
+    }
+
+    voiceRestartTimer = setTimeout(() => {
+        voiceRestartTimer = null;
+        if (!speechRecognition || !state.running || state.paused || micBlocked ||
+            recognitionStarting || voiceRecognitionActive) {
+            return;
+        }
+
+        recognitionStarting = true;
+        try {
+            speechRecognition.start();
+        } catch (error) {
+            recognitionStarting = false;
+            voiceRecognitionActive = false;
+            document.getElementById('voice-indicator').classList.remove('active');
+            if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+                micBlocked = true;
+                document.getElementById('transcript').textContent = UI_TEXT[state.lang].ready;
+            } else {
+                console.error('Unable to start speech recognition:', error);
+            }
+        }
+    }, 500);
+}
+
+function stopVoiceRecognition() {
+    clearVoiceRestartTimer();
+    if (speechRecognition && (voiceRecognitionActive || recognitionStarting)) {
+        try {
+            speechRecognition.stop();
+        } catch (error) {
+            console.error('Unable to stop speech recognition:', error);
+        }
+    }
+    document.getElementById('voice-indicator').classList.remove('active');
+}
+
+function setRecognitionLanguage() {
+    if (!speechRecognition) return;
+
+    speechRecognition.lang = state.lang === 'ru' ? 'ru-RU' : 'en-US';
+    clearVoiceRestartTimer();
+    if (!state.running || state.paused || micBlocked) return;
+
+    if (voiceRecognitionActive) {
+        try {
+            speechRecognition.stop();
+        } catch (error) {
+            console.error('Unable to stop speech recognition before changing language:', error);
+        }
+    } else if (!recognitionStarting) {
+        safeStartRecognition();
+    }
+}
+
+function resetVoiceRecognition() {
+    clearVoiceRestartTimer();
+    micBlocked = false;
+    recognitionStarting = false;
+    voiceRecognitionActive = false;
+    document.getElementById('voice-indicator').classList.remove('active');
+    if (!state.godMode) {
+        document.getElementById('transcript').textContent = UI_TEXT[state.lang].voiceReset;
+    }
+
+    if (speechRecognition) {
+        try {
+            if (typeof speechRecognition.abort === 'function') {
+                speechRecognition.abort();
+            } else {
+                speechRecognition.stop();
+            }
+        } catch (error) {
+            if (typeof speechRecognition.stop === 'function') {
+                try {
+                    speechRecognition.stop();
+                } catch (fallbackError) {
+                    console.error('Unable to reset speech recognition:', fallbackError);
+                }
+            } else {
+                console.error('Unable to reset speech recognition:', error);
+            }
+        }
+    }
+
+    setTimeout(() => {
+        if (state.running && !state.paused) {
+            safeStartRecognition();
+        }
+    }, 300);
+}
+
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 if (SpeechRecognition) {
     speechRecognition = new SpeechRecognition();
@@ -1241,10 +1354,12 @@ if (SpeechRecognition) {
     speechRecognition.lang = state.lang === 'ru' ? 'ru-RU' : 'en-US';
 
     speechRecognition.onstart = () => {
+        recognitionStarting = false;
         voiceRecognitionActive = true;
         document.getElementById('voice-indicator').classList.add('active');
         if (!state.godMode && Date.now() >= state.godModeFeedbackUntil) {
-            document.getElementById('transcript').textContent = UI_TEXT[state.lang].listening;
+            document.getElementById('transcript').textContent =
+                UI_TEXT?.[state.lang]?.listening || 'Listening...';
         }
     };
 
@@ -1282,21 +1397,32 @@ if (SpeechRecognition) {
     };
 
     speechRecognition.onerror = (event) => {
-        if (event.error !== 'no-speech') console.error("Speech recognition error:", event.error);
+        recognitionStarting = false;
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+            micBlocked = true;
+            clearVoiceRestartTimer();
+            voiceRecognitionActive = false;
+            document.getElementById('voice-indicator').classList.remove('active');
+            if (!state.godMode) {
+                document.getElementById('transcript').textContent = UI_TEXT[state.lang].ready;
+            }
+            return;
+        }
+
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+            console.error('Speech recognition error:', event.error);
+        }
     };
 
     speechRecognition.onend = () => {
+        recognitionStarting = false;
         voiceRecognitionActive = false;
         document.getElementById('voice-indicator').classList.remove('active');
-        if (state.running && !state.paused) {
-            try {
-                speechRecognition.start();
-            } catch (error) {
-                console.error('Unable to restart speech recognition:', error);
-            }
+        if (state.running && !state.paused && !micBlocked) {
+            safeStartRecognition();
         }
     };
-    window.startVoice = () => speechRecognition.start();
+    window.startVoice = safeStartRecognition;
 }
 
 function processCommand(text) {
@@ -1362,6 +1488,11 @@ function togglePause() {
     if (!state.running) return;
     
     state.paused = !state.paused;
+    if (state.paused) {
+        stopVoiceRecognition();
+    } else {
+        safeStartRecognition();
+    }
     updateCursorMode();
     const pauseScreen = document.getElementById('pause-screen');
     pauseScreen.style.display = state.paused ? 'flex' : 'none';
@@ -1387,21 +1518,16 @@ function initGame() {
     applyLanguage();
     const startBtn = document.getElementById('btn-start');
     const resumeBtn = document.getElementById('btn-resume');
+    const resetVoiceBtn = document.getElementById('btn-reset-voice');
     const restartBtn = document.getElementById('btn-restart');
     const languageBtn = document.getElementById('btn-lang');
 
     languageBtn.addEventListener('click', () => {
-        if (speechRecognition && voiceRecognitionActive) {
-            try {
-                speechRecognition.stop();
-            } catch (error) {
-                console.error('Unable to stop speech recognition before changing language:', error);
-            }
-        }
         state.lang = state.lang === 'en' ? 'ru' : 'en';
         applyLanguage();
     });
     if (resumeBtn) resumeBtn.onclick = togglePause;
+    if (resetVoiceBtn) resetVoiceBtn.onclick = resetVoiceRecognition;
     if (restartBtn) restartBtn.onclick = () => {
         cleanupCombatEntities();
         location.reload();
